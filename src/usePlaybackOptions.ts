@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { CameraKitSessionEvents, Lens, ScreenRegions } from "@snap/camera-kit";
+import hash from "stable-hash";
 import { useInternalCameraKit } from "./CameraKitProvider";
 
 export interface PlaybackOptions {
@@ -45,11 +46,29 @@ export function usePlaybackOptions(options: PlaybackOptions) {
   const { currentSession, sdkStatus, setFPSLimit, setMuted, setScreenRegions, getLogger } = useInternalCameraKit();
   const log = getLogger("usePlaybackOptions");
 
+  // Don't put onError in the dependency array of the error-listener effect:
+  // the caller often passes it as an inline function, so its identity changes
+  // on every render, which would remove and re-add the listener each time.
+  // Instead, store the latest callback in a ref (same pattern as lensReadyGuard
+  // in useApplyLens) and only re-subscribe when its presence changes.
+  const onErrorRef = useRef(options.onError);
   useEffect(() => {
-    if (!currentSession || !options.onError) return;
+    onErrorRef.current = options.onError;
+  });
+  const hasOnError = options.onError !== undefined;
+
+  // Stabilize screenRegions reference: it is commonly provided as an inline
+  // object literal, which is recreated on each re-render. Without this,
+  // the apply effect would call setScreenRegions on every render (same
+  // stable-key approach as in useApplySource).
+  const screenRegionsKey = hash(options.screenRegions);
+  const safeScreenRegions = useMemo(() => options.screenRegions, [screenRegionsKey]);
+
+  useEffect(() => {
+    if (!currentSession || !hasOnError) return;
 
     const handleError = (event: CameraKitSessionEvents) => {
-      options.onError?.(event.detail.error, event.detail.lens);
+      onErrorRef.current?.(event.detail.error, event.detail.lens);
     };
 
     currentSession.events.addEventListener("error", handleError);
@@ -57,7 +76,7 @@ export function usePlaybackOptions(options: PlaybackOptions) {
     return () => {
       currentSession.events.removeEventListener("error", handleError);
     };
-  }, [currentSession, options.onError]);
+  }, [currentSession, hasOnError]);
 
   useEffect(() => {
     if (sdkStatus !== "ready" || !currentSession || options.fpsLimit === undefined) return;
@@ -78,10 +97,10 @@ export function usePlaybackOptions(options: PlaybackOptions) {
   }, [currentSession, sdkStatus, options.muted, setMuted, log]);
 
   useEffect(() => {
-    if (sdkStatus !== "ready" || !currentSession || !options.screenRegions) return;
+    if (sdkStatus !== "ready" || !currentSession || !safeScreenRegions) return;
 
-    setScreenRegions(options.screenRegions).catch((error) => {
-      log.error("screen_regions_apply_failed", { screenRegions: options.screenRegions }, error);
+    setScreenRegions(safeScreenRegions).catch((error) => {
+      log.error("screen_regions_apply_failed", { screenRegions: safeScreenRegions }, error);
     });
-  }, [currentSession, sdkStatus, options.screenRegions, setScreenRegions, log]);
+  }, [currentSession, sdkStatus, safeScreenRegions, setScreenRegions, log]);
 }

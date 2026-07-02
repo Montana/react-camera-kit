@@ -270,6 +270,26 @@ describe("usePlaybackOptions", () => {
 
       expect(mockSetScreenRegions).not.toHaveBeenCalled();
     });
+
+    it("should not re-apply screen regions when an equal object is provided inline on re-render", async () => {
+      // Simulates the common consumer pattern of passing options as an inline
+      // object literal, which creates a new (but deep-equal) reference each render.
+      const makeRegions = (): any => ({
+        safeRenderArea: { top: 0, left: 0, bottom: 1, right: 1 },
+      });
+
+      const { rerender } = renderHook(() => usePlaybackOptions({ screenRegions: makeRegions() }));
+
+      await waitFor(() => {
+        expect(mockSetScreenRegions).toHaveBeenCalledTimes(1);
+      });
+
+      rerender();
+      rerender();
+
+      // Deep-equal regions must not trigger additional applications.
+      expect(mockSetScreenRegions).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("Error Handler", () => {
@@ -286,6 +306,37 @@ describe("usePlaybackOptions", () => {
       renderHook(() => usePlaybackOptions(options));
 
       expect(mockSession.events.addEventListener).not.toHaveBeenCalled();
+    });
+
+    it("should not re-register the error listener when onError is provided inline on re-render", () => {
+      // Inline callbacks get a new identity each render; the listener must
+      // not be removed and re-added every time.
+      const { rerender } = renderHook(() => usePlaybackOptions({ onError: () => {} }));
+
+      rerender();
+      rerender();
+
+      expect(mockSession.events.addEventListener).toHaveBeenCalledTimes(1);
+      expect(mockSession.events.removeEventListener).not.toHaveBeenCalled();
+    });
+
+    it("should invoke the latest onError callback after it changes across renders", () => {
+      const firstOnError = jest.fn();
+      const secondOnError = jest.fn();
+
+      const { rerender } = renderHook(({ onError }) => usePlaybackOptions({ onError }), {
+        initialProps: { onError: firstOnError },
+      });
+
+      rerender({ onError: secondOnError });
+
+      const handler = mockSession.events.addEventListener.mock.calls[0][1];
+      const mockError = new Error("Lens error");
+      const mockLens = { id: "lens-123" } as Lens;
+      handler({ detail: { error: mockError, lens: mockLens } } as CameraKitSessionEvents);
+
+      expect(firstOnError).not.toHaveBeenCalled();
+      expect(secondOnError).toHaveBeenCalledWith(mockError, mockLens);
     });
 
     it("should call onError when error event is fired", () => {
@@ -352,15 +403,12 @@ describe("usePlaybackOptions", () => {
 
       expect(mockSession.events.addEventListener).toHaveBeenCalledTimes(1);
 
-      const handler1 = mockSession.events.addEventListener.mock.calls[0][1];
-
       rerender({ onError: onError2 });
 
-      // Should remove old listener
-      expect(mockSession.events.removeEventListener).toHaveBeenCalledWith("error", handler1);
-
-      // Should add new listener
-      expect(mockSession.events.addEventListener).toHaveBeenCalledTimes(2);
+      // The listener itself is stable: changing the callback must not
+      // remove and re-add it (the latest callback is read from a ref).
+      expect(mockSession.events.removeEventListener).not.toHaveBeenCalled();
+      expect(mockSession.events.addEventListener).toHaveBeenCalledTimes(1);
     });
   });
 
